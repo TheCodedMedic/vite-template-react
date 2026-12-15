@@ -72,7 +72,14 @@ function checkMediaUrl(u) {
 }
 
 // POST /api/render  body: { cardPng: dataURL, videoUrl, width }  -> mp4
+let active = 0;
 async function render(req, res) {
+  if (active >= 2) throw httpError(429, 'Server is busy, try again in a moment.');
+  active++;
+  try { return await renderInner(req, res); } finally { active--; }
+}
+
+async function renderInner(req, res) {
   const body = JSON.parse((await readBody(req)).toString());
   const videoUrl = checkMediaUrl(body.videoUrl);
   const card = Buffer.from(String(body.cardPng).split(',')[1] || '', 'base64');
