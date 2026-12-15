@@ -23,6 +23,7 @@ export default function TweetSaver() {
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState('');
   const [collapse, setCollapse] = useState(true);
+  const [crop, setCrop] = useState(true);
 
   useEffect(() => {
     if (!tweet) return;
@@ -53,7 +54,7 @@ export default function TweetSaver() {
       const res = await fetch('/api/render', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ id: tweet.id, videoUrl: m.url, cardPng: card.toDataURL('image/png'), cardHeight: card.height }),
+        body: JSON.stringify({ id: tweet.id, videoUrl: m.url, cardPng: card.toDataURL('image/png'), cardHeight: card.height, crop }),
       });
       if (!res.ok) throw new Error(await readError(res));
       save(await res.blob(), `tweet-${tweet.id}.mp4`);
@@ -86,6 +87,7 @@ export default function TweetSaver() {
       </form>
 
       <label className="opt"><input type="checkbox" checked={collapse} onChange={(e) => setCollapse(e.target.checked)} /> Shorten long tweets (…)</label>
+      <label className="opt"><input type="checkbox" checked={crop} onChange={(e) => setCrop(e.target.checked)} /> Crop tall videos to 4:5 like Twitter (faster)</label>
 
       {error && <p className="err" role="alert">{error}</p>}
 

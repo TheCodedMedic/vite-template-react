@@ -106,7 +106,10 @@ async function renderInner(req, res) {
     const W = 720; // output width
     const innerW = W - pad * 2;
     const even = (n) => Math.round(n / 2) * 2;
-    const scaledH = even((vh / vw) * innerW);
+    // Like Twitter's timeline, cap very tall videos at 4:5 (centre-cropped) unless crop is switched off.
+    const fullH = even((vh / vw) * innerW);
+    const crop = body.crop !== false && fullH > innerW * 1.25;
+    const scaledH = crop ? even(innerW * 1.25) : fullH;
     const cardH = Number(body.cardHeight) || 200; // card PNG is drawn at exactly W px wide
     const H = even(cardH + scaledH + 20);
     // Rounded-corner mask + thin border (Twitter's media look), generated once as single-frame PNGs.
@@ -115,12 +118,12 @@ async function renderInner(req, res) {
     await run(FFMPEG, ['-y', '-f', 'lavfi', '-i', `color=black:s=${innerW}x${scaledH},format=gray,geq=lum='255*(${rr(0)})'`, '-frames:v', '1', path.join(dir, 'mask.png')]);
     await run(FFMPEG, ['-y', '-f', 'lavfi', '-i', `color=black:s=${innerW}x${scaledH},format=rgba,geq=r=207:g=217:b=222:a='255*(${rr(0)})*(1-(${rr(2)}))'`, '-frames:v', '1', path.join(dir, 'border.png')]);
     const filter = `color=white:s=${W}x${H},format=yuv420p[bg];` +
-      `[0:v]format=rgba[card];[1:v]scale=${innerW}:${scaledH},setsar=1,format=yuva420p[v0];[2:v]format=gray[m];[v0][m]alphamerge[v];[3:v]format=rgba[bd];` +
+      `[0:v]format=rgba[card];[1:v]scale=${innerW}:${fullH},${crop ? `crop=${innerW}:${scaledH},` : ''}setsar=1,format=yuva420p[v0];[2:v]format=gray[m];[v0][m]alphamerge[v];[3:v]format=rgba[bd];` +
       `[bg][card]overlay=0:0[a];[a][v]overlay=${pad}:${cardH}:shortest=1[b];[b][bd]overlay=${pad}:${cardH}:shortest=1,format=yuv420p`;
     const out = path.join(dir, 'out.mp4');
     await run(FFMPEG, ['-y', '-loop', '1', '-i', path.join(dir, 'card.png'), '-i', path.join(dir, 'in.mp4'),
       '-loop', '1', '-i', path.join(dir, 'mask.png'), '-loop', '1', '-i', path.join(dir, 'border.png'),
-      '-filter_complex', filter, '-map', '1:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', out]);
+      '-filter_complex', filter, '-map', '1:a?', '-c:v', 'libx264', '-preset', 'superfast', '-crf', '27', '-threads', '0', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', out]);
     const { size } = await stat(out);
     res.writeHead(200, { 'content-type': 'video/mp4', 'content-disposition': `attachment; filename="tweet-${body.id || 'video'}.mp4"` });
     // Streamed (no content-length) so serverless hosts don't apply their buffered-response size cap.
