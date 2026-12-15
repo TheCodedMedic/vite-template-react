@@ -37,14 +37,22 @@ function badge(ctx, x, y, r) {
 }
 
 /** Returns a canvas CARD_W wide; height depends on the text length. */
-export async function drawCard(tweet) {
+export const MAX_LINES = 5;
+
+export async function drawCard(tweet, { collapse = true } = {}) {
   const avatar = await loadImage(tweet.avatar).catch(() => null);
   const measure = document.createElement('canvas').getContext('2d');
   const textSize = 28, lineH = 38;
   measure.font = `${textSize}px ${FONT}`;
-  const lines = wrap(measure, tweet.text, CARD_W - PAD * 2);
+  let lines = wrap(measure, tweet.text, CARD_W - PAD * 2);
+  if (collapse && lines.length > MAX_LINES) {
+    lines = lines.slice(0, MAX_LINES);
+    let last = lines[MAX_LINES - 1];
+    while (last && measure.measureText(last + '…').width > CARD_W - PAD * 2) last = last.slice(0, -1);
+    lines[MAX_LINES - 1] = last.replace(/[\s.,;:!?-]+$/, '') + '…';
+  }
   const headerH = 56;
-  const H = PAD + headerH + 14 + lines.length * lineH + 18;
+  const H = PAD + headerH + 14 + lines.length * lineH + 14;
 
   const c = document.createElement('canvas');
   c.width = CARD_W; c.height = H;
@@ -76,15 +84,20 @@ export async function drawCard(tweet) {
 }
 
 /** Card stacked over an image, as one PNG blob. */
-export async function composeImage(tweet, imageUrl) {
-  const [card, img] = await Promise.all([drawCard(tweet), loadImage(imageUrl)]);
+export async function composeImage(tweet, imageUrl, opts) {
+  const [card, img] = await Promise.all([drawCard(tweet, opts), loadImage(imageUrl)]);
   const innerW = CARD_W - PAD * 2;
   const imgH = Math.round((img.height / img.width) * innerW);
   const c = document.createElement('canvas');
-  c.width = CARD_W; c.height = card.height + imgH + PAD;
+  c.width = CARD_W; c.height = card.height + imgH + 20;
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
   ctx.drawImage(card, 0, 0);
+  ctx.save();
+  ctx.beginPath(); ctx.roundRect(PAD, card.height, innerW, imgH, 28); ctx.clip();
   ctx.drawImage(img, PAD, card.height, innerW, imgH);
+  ctx.restore();
+  ctx.strokeStyle = '#cfd9de'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.roundRect(PAD + 1, card.height + 1, innerW - 2, imgH - 2, 27); ctx.stroke();
   return new Promise((res) => c.toBlob(res, 'image/png'));
 }

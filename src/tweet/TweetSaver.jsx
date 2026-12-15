@@ -22,8 +22,14 @@ export default function TweetSaver() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState('');
+  const [collapse, setCollapse] = useState(true);
 
-  useEffect(() => () => cardUrl && URL.revokeObjectURL(cardUrl), [cardUrl]);
+  useEffect(() => {
+    if (!tweet) return;
+    let live = true;
+    drawCard(tweet, { collapse }).then((c) => live && setCardUrl(c.toDataURL('image/png'))).catch(() => {});
+    return () => { live = false; };
+  }, [tweet, collapse]);
 
   async function load(e) {
     e.preventDefault();
@@ -33,8 +39,6 @@ export default function TweetSaver() {
       if (!res.ok) throw new Error(await readError(res));
       const t = await res.json();
       setTweet(t);
-      const card = await drawCard(t);
-      setCardUrl(card.toDataURL('image/png'));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -45,7 +49,7 @@ export default function TweetSaver() {
   async function downloadVideo(m) {
     setBusy(m.url); setError('');
     try {
-      const card = await drawCard(tweet);
+      const card = await drawCard(tweet, { collapse });
       const res = await fetch('/api/render', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -63,7 +67,7 @@ export default function TweetSaver() {
   async function downloadImage(m, i) {
     setBusy(m.url); setError('');
     try {
-      save(await composeImage(tweet, m.url), `tweet-${tweet.id}-${i + 1}.png`);
+      save(await composeImage(tweet, m.url, { collapse }), `tweet-${tweet.id}-${i + 1}.png`);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -80,6 +84,8 @@ export default function TweetSaver() {
         <input value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://x.com/user/status/123…" aria-label="Tweet link" required />
         <button disabled={loading}>{loading ? 'Loading…' : 'Load'}</button>
       </form>
+
+      <label className="opt"><input type="checkbox" checked={collapse} onChange={(e) => setCollapse(e.target.checked)} /> Shorten long tweets (…)</label>
 
       {error && <p className="err" role="alert">{error}</p>}
 

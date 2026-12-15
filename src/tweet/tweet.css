@@ -10,6 +10,8 @@ button:disabled { opacity: .6; cursor: wait; }
 .preview { margin-top: 20px; background: #fff; border-radius: 12px; padding: 0 0 16px; box-shadow: 0 1px 4px rgba(0,0,0,.08); overflow: hidden; }
 .card { display: block; width: 100%; }
 .media { padding: 0 3.3%; }
-.media img, .media video { width: 100%; border-radius: 12px; display: block; background: #000; }
+.opt { display: block; margin-top: 10px; color: #536471; font-size: 14px; }
+.opt input { width: auto; }
+.media img, .media video { width: 100%; border-radius: 16px; border: 1px solid #cfd9de; box-sizing: border-box; display: block; background: #000; }
 .media button { width: 100%; margin-top: 12px; }
 .note { padding: 0 16px; color: #536471; }

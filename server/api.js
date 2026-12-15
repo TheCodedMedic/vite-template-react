@@ -91,12 +91,18 @@ async function render(req, res) {
     const even = (n) => Math.round(n / 2) * 2;
     const scaledH = even((vh / vw) * innerW);
     const cardH = Number(body.cardHeight) || 200; // card PNG is drawn at exactly W px wide
-    const H = even(cardH + scaledH + pad);
+    const H = even(cardH + scaledH + 20);
+    // Rounded-corner mask + thin border (Twitter's media look), generated once as single-frame PNGs.
+    const R = 28;
+    const rr = (inset) => `lte(hypot(max(abs(X+0.5-${innerW}/2)-(${innerW}/2-${R}-${inset}),0),max(abs(Y+0.5-${scaledH}/2)-(${scaledH}/2-${R}-${inset}),0)),${R})*gte(X,${inset})*lt(X,${innerW}-${inset})*gte(Y,${inset})*lt(Y,${scaledH}-${inset})`;
+    await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=black:s=${innerW}x${scaledH},format=gray,geq=lum='255*(${rr(0)})'`, '-frames:v', '1', path.join(dir, 'mask.png')]);
+    await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=black:s=${innerW}x${scaledH},format=rgba,geq=r=207:g=217:b=222:a='255*(${rr(0)})*(1-(${rr(2)}))'`, '-frames:v', '1', path.join(dir, 'border.png')]);
     const filter = `color=white:s=${W}x${H},format=yuv420p[bg];` +
-      `[0:v]format=rgba[card];[1:v]scale=${innerW}:${scaledH},setsar=1[v];` +
-      `[bg][card]overlay=0:0[a];[a][v]overlay=${pad}:${cardH}:shortest=1,format=yuv420p`;
+      `[0:v]format=rgba[card];[1:v]scale=${innerW}:${scaledH},setsar=1,format=yuva420p[v0];[2:v]format=gray[m];[v0][m]alphamerge[v];[3:v]format=rgba[bd];` +
+      `[bg][card]overlay=0:0[a];[a][v]overlay=${pad}:${cardH}:shortest=1[b];[b][bd]overlay=${pad}:${cardH}:shortest=1,format=yuv420p`;
     const out = path.join(dir, 'out.mp4');
     await run('ffmpeg', ['-y', '-loop', '1', '-i', path.join(dir, 'card.png'), '-i', path.join(dir, 'in.mp4'),
+      '-loop', '1', '-i', path.join(dir, 'mask.png'), '-loop', '1', '-i', path.join(dir, 'border.png'),
       '-filter_complex', filter, '-map', '1:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', out]);
     const buf = await readFile(out);
     res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': buf.length, 'content-disposition': `attachment; filename="tweet-${body.id || 'video'}.mp4"` });
