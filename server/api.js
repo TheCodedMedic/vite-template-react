@@ -140,6 +140,12 @@ export async function handleApi(req, res, next) {
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify(data));
     }
+    if (url.pathname === '/api/health') {
+      const v = (await run(FFMPEG, ['-version'])).split('\n')[0];
+      const x = (await run(FFPROBE, ['-version'])).split('\n')[0];
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ ok: true, ffmpeg: v, ffprobe: x }));
+    }
     if (url.pathname === '/api/media') {
       const target = checkMediaUrl(url.searchParams.get('url'));
       const headers = { 'user-agent': UA };
