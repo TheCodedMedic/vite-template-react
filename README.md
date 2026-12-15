@@ -91,3 +91,11 @@ Vite Template React is built and maintained by [Safdar Jamal](https://safdarjama
 ## License
 
 This project is licensed under the terms of the [MIT license](https://github.com/SafdarJamal/vite-template-react/blob/main/LICENSE).
+
+## Tweet Saver (`/tweet.html`)
+
+Paste a Twitter/X link → preview the tweet and its image/video → download the media with the tweet header baked in.
+
+- `npm run dev`, then open http://localhost:3000/tweet.html
+- Video export needs **ffmpeg** on the machine running the server (`brew install ffmpeg` / `apt install ffmpeg`).
+- Production: `npm run start:prod` (builds, then serves `dist/` + the API from `server/index.js`).

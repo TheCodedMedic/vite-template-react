@@ -1,0 +1,136 @@
+// Tiny API used by the tweet page: tweet lookup, media proxy, video+card compositor.
+import { spawn } from 'node:child_process';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const UA = 'Mozilla/5.0 (compatible; tweet-saver)';
+const ALLOWED_HOSTS = /(^|\.)twimg\.com$/;
+
+export function parseTweetId(input) {
+  const m = String(input).match(/(?:twitter|x)\.com\/[^/]+\/status(?:es)?\/(\d+)/i) || String(input).match(/^(\d{5,25})$/);
+  return m ? m[1] : null;
+}
+
+const tokenFor = (id) => ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, '');
+
+async function fetchTweet(id) {
+  const r = await fetch(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&token=${tokenFor(id)}&lang=en`, { headers: { 'user-agent': UA } });
+  if (!r.ok) throw httpError(r.status === 404 ? 404 : 502, r.status === 404 ? 'Tweet not found (deleted, private or age-restricted).' : `Twitter returned ${r.status}`);
+  const t = await r.json();
+  if (t.__typename === 'TweetTombstone') throw httpError(404, 'This tweet is unavailable.');
+  return t;
+}
+
+function normalize(t) {
+  const [start, end] = t.display_text_range || [0, (t.text || '').length];
+  let text = Array.from(t.text || '').slice(start, end).join('');
+  for (const u of t.entities?.urls || []) text = text.replace(u.url, u.display_url);
+  text = text.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>');
+  const media = (t.mediaDetails || []).map((m) => {
+    if (m.type === 'photo') return { type: 'image', url: m.media_url_https + '?name=orig', preview: m.media_url_https };
+    const best = (m.video_info?.variants || []).filter((v) => v.content_type === 'video/mp4').sort((a, b) => b.bitrate - a.bitrate)[0];
+    return { type: m.type === 'animated_gif' ? 'gif' : 'video', url: best?.url, poster: m.media_url_https };
+  }).filter((m) => m.url);
+  return {
+    id: t.id_str,
+    name: t.user.name,
+    handle: t.user.screen_name,
+    verified: !!(t.user.is_blue_verified || t.user.verified),
+    avatar: t.user.profile_image_url_https.replace('_normal', '_200x200'),
+    text,
+    createdAt: t.created_at,
+    media,
+  };
+}
+
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+function run(cmd, args) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd, args);
+    let out = '', err = '';
+    p.stdout.on('data', (d) => (out += d));
+    p.stderr.on('data', (d) => (err += d));
+    p.on('error', (e) => reject(e.code === 'ENOENT' ? httpError(500, 'ffmpeg is not installed on the server. Install it (e.g. `brew install ffmpeg` / `apt install ffmpeg`).') : e));
+    p.on('close', (c) => (c === 0 ? resolve(out) : reject(httpError(500, 'ffmpeg failed: ' + err.slice(-400)))));
+  });
+}
+
+const readBody = (req, limit = 10e6) => new Promise((resolve, reject) => {
+  const chunks = []; let n = 0;
+  req.on('data', (c) => { n += c.length; if (n > limit) { reject(httpError(413, 'Too large')); req.destroy(); } else chunks.push(c); });
+  req.on('end', () => resolve(Buffer.concat(chunks)));
+  req.on('error', reject);
+});
+
+function checkMediaUrl(u) {
+  let url;
+  try { url = new URL(u); } catch { throw httpError(400, 'Bad url'); }
+  if (url.protocol !== 'https:' || !ALLOWED_HOSTS.test(url.hostname)) throw httpError(400, 'Only twimg.com media is allowed');
+  return url;
+}
+
+// POST /api/render  body: { cardPng: dataURL, videoUrl, width }  -> mp4
+async function render(req, res) {
+  const body = JSON.parse((await readBody(req)).toString());
+  const videoUrl = checkMediaUrl(body.videoUrl);
+  const card = Buffer.from(String(body.cardPng).split(',')[1] || '', 'base64');
+  if (!card.length) throw httpError(400, 'Missing card image');
+  const dir = await mkdtemp(path.join(tmpdir(), 'tweet-'));
+  try {
+    const vr = await fetch(videoUrl, { headers: { 'user-agent': UA } });
+    if (!vr.ok) throw httpError(502, 'Could not download video');
+    await writeFile(path.join(dir, 'in.mp4'), Buffer.from(await vr.arrayBuffer()));
+    await writeFile(path.join(dir, 'card.png'), card);
+    const probe = JSON.parse(await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', path.join(dir, 'in.mp4')]));
+    const { width: vw, height: vh } = probe.streams[0];
+    const pad = 24;
+    const W = 720; // output width
+    const innerW = W - pad * 2;
+    const even = (n) => Math.round(n / 2) * 2;
+    const scaledH = even((vh / vw) * innerW);
+    const cardH = Number(body.cardHeight) || 200; // card PNG is drawn at exactly W px wide
+    const H = even(cardH + scaledH + pad);
+    const filter = `color=white:s=${W}x${H},format=yuv420p[bg];` +
+      `[0:v]format=rgba[card];[1:v]scale=${innerW}:${scaledH},setsar=1[v];` +
+      `[bg][card]overlay=0:0[a];[a][v]overlay=${pad}:${cardH}:shortest=1,format=yuv420p`;
+    const out = path.join(dir, 'out.mp4');
+    await run('ffmpeg', ['-y', '-loop', '1', '-i', path.join(dir, 'card.png'), '-i', path.join(dir, 'in.mp4'),
+      '-filter_complex', filter, '-map', '1:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', out]);
+    const buf = await readFile(out);
+    res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': buf.length, 'content-disposition': `attachment; filename="tweet-${body.id || 'video'}.mp4"` });
+    res.end(buf);
+  } finally {
+    rm(dir, { recursive: true, force: true });
+  }
+}
+
+export async function handleApi(req, res, next) {
+  const url = new URL(req.url, 'http://x');
+  try {
+    if (url.pathname === '/api/tweet') {
+      const id = parseTweetId(url.searchParams.get('url') || '');
+      if (!id) throw httpError(400, 'That does not look like a Twitter/X status link.');
+      const data = normalize(await fetchTweet(id));
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify(data));
+    }
+    if (url.pathname === '/api/media') {
+      const target = checkMediaUrl(url.searchParams.get('url'));
+      const headers = { 'user-agent': UA };
+      if (req.headers.range) headers.range = req.headers.range;
+      const r = await fetch(target, { headers });
+      const h = { 'content-type': r.headers.get('content-type') || 'application/octet-stream', 'access-control-allow-origin': '*' };
+      for (const k of ['content-length', 'content-range', 'accept-ranges']) if (r.headers.get(k)) h[k] = r.headers.get(k);
+      res.writeHead(r.status, h);
+      const buf = Buffer.from(await r.arrayBuffer());
+      return res.end(buf);
+    }
+    if (url.pathname === '/api/render' && req.method === 'POST') return await render(req, res);
+  } catch (e) {
+    res.writeHead(e.status || 500, { 'content-type': 'application/json' });
+    return res.end(JSON.stringify({ error: e.message }));
+  }
+  next?.();
+}
