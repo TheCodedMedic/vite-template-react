@@ -1,8 +1,18 @@
 // Tiny API used by the tweet page: tweet lookup, media proxy, video+card compositor.
 import { spawn } from 'node:child_process';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createReadStream } from 'node:fs';
+import { stat } from 'node:fs/promises';
+import { Readable } from 'node:stream';
+import { createRequire } from 'node:module';
+
+// Prefer bundled static binaries (works on Vercel); fall back to system ffmpeg/ffprobe.
+const require = createRequire(import.meta.url);
+const tryRequire = (n) => { try { return require(n); } catch { return null; } };
+const FFMPEG = process.env.FFMPEG_PATH || tryRequire('ffmpeg-static') || 'ffmpeg';
+const FFPROBE = process.env.FFPROBE_PATH || tryRequire('ffprobe-static')?.path || 'ffprobe';
 
 const UA = 'Mozilla/5.0 (compatible; tweet-saver)';
 const ALLOWED_HOSTS = /(^|\.)twimg\.com$/;
@@ -90,7 +100,7 @@ async function renderInner(req, res) {
     if (!vr.ok) throw httpError(502, 'Could not download video');
     await writeFile(path.join(dir, 'in.mp4'), Buffer.from(await vr.arrayBuffer()));
     await writeFile(path.join(dir, 'card.png'), card);
-    const probe = JSON.parse(await run('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', path.join(dir, 'in.mp4')]));
+    const probe = JSON.parse(await run(FFPROBE, ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height', '-of', 'json', path.join(dir, 'in.mp4')]));
     const { width: vw, height: vh } = probe.streams[0];
     const pad = 24;
     const W = 720; // output width
@@ -102,18 +112,19 @@ async function renderInner(req, res) {
     // Rounded-corner mask + thin border (Twitter's media look), generated once as single-frame PNGs.
     const R = 28;
     const rr = (inset) => `lte(hypot(max(abs(X+0.5-${innerW}/2)-(${innerW}/2-${R}-${inset}),0),max(abs(Y+0.5-${scaledH}/2)-(${scaledH}/2-${R}-${inset}),0)),${R})*gte(X,${inset})*lt(X,${innerW}-${inset})*gte(Y,${inset})*lt(Y,${scaledH}-${inset})`;
-    await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=black:s=${innerW}x${scaledH},format=gray,geq=lum='255*(${rr(0)})'`, '-frames:v', '1', path.join(dir, 'mask.png')]);
-    await run('ffmpeg', ['-y', '-f', 'lavfi', '-i', `color=black:s=${innerW}x${scaledH},format=rgba,geq=r=207:g=217:b=222:a='255*(${rr(0)})*(1-(${rr(2)}))'`, '-frames:v', '1', path.join(dir, 'border.png')]);
+    await run(FFMPEG, ['-y', '-f', 'lavfi', '-i', `color=black:s=${innerW}x${scaledH},format=gray,geq=lum='255*(${rr(0)})'`, '-frames:v', '1', path.join(dir, 'mask.png')]);
+    await run(FFMPEG, ['-y', '-f', 'lavfi', '-i', `color=black:s=${innerW}x${scaledH},format=rgba,geq=r=207:g=217:b=222:a='255*(${rr(0)})*(1-(${rr(2)}))'`, '-frames:v', '1', path.join(dir, 'border.png')]);
     const filter = `color=white:s=${W}x${H},format=yuv420p[bg];` +
       `[0:v]format=rgba[card];[1:v]scale=${innerW}:${scaledH},setsar=1,format=yuva420p[v0];[2:v]format=gray[m];[v0][m]alphamerge[v];[3:v]format=rgba[bd];` +
       `[bg][card]overlay=0:0[a];[a][v]overlay=${pad}:${cardH}:shortest=1[b];[b][bd]overlay=${pad}:${cardH}:shortest=1,format=yuv420p`;
     const out = path.join(dir, 'out.mp4');
-    await run('ffmpeg', ['-y', '-loop', '1', '-i', path.join(dir, 'card.png'), '-i', path.join(dir, 'in.mp4'),
+    await run(FFMPEG, ['-y', '-loop', '1', '-i', path.join(dir, 'card.png'), '-i', path.join(dir, 'in.mp4'),
       '-loop', '1', '-i', path.join(dir, 'mask.png'), '-loop', '1', '-i', path.join(dir, 'border.png'),
       '-filter_complex', filter, '-map', '1:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'aac', '-shortest', '-movflags', '+faststart', out]);
-    const buf = await readFile(out);
-    res.writeHead(200, { 'content-type': 'video/mp4', 'content-length': buf.length, 'content-disposition': `attachment; filename="tweet-${body.id || 'video'}.mp4"` });
-    res.end(buf);
+    const { size } = await stat(out);
+    res.writeHead(200, { 'content-type': 'video/mp4', 'content-disposition': `attachment; filename="tweet-${body.id || 'video'}.mp4"` });
+    // Streamed (no content-length) so serverless hosts don't apply their buffered-response size cap.
+    await new Promise((resolve, reject) => { const st = createReadStream(out); st.on('error', reject); res.on('close', resolve); st.pipe(res); });
   } finally {
     rm(dir, { recursive: true, force: true });
   }
@@ -137,8 +148,8 @@ export async function handleApi(req, res, next) {
       const h = { 'content-type': r.headers.get('content-type') || 'application/octet-stream', 'access-control-allow-origin': '*' };
       for (const k of ['content-length', 'content-range', 'accept-ranges']) if (r.headers.get(k)) h[k] = r.headers.get(k);
       res.writeHead(r.status, h);
-      const buf = Buffer.from(await r.arrayBuffer());
-      return res.end(buf);
+      if (!r.body) return res.end();
+      return Readable.fromWeb(r.body).pipe(res);
     }
     if (url.pathname === '/api/render' && req.method === 'POST') return await render(req, res);
   } catch (e) {
