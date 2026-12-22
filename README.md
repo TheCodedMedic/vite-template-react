@@ -84,6 +84,15 @@ In this project, you can run the following scripts:
 | npm run build | Builds the app for production to the `dist` folder.     |
 | npm run serve | Serves the production build from the `dist` folder.     |
 
+## The 404 page
+
+Any path other than `/` opens an interactive 404: a tank of water you can shake, throw things into and freeze. Try http://localhost:3000/lost.
+
+- Text and layout: `src/notfound/NotFound.jsx` and `NotFound.css`
+- Water, physics, creatures and ice: `src/notfound/engine`
+- The build also writes `dist/404.html`, which static hosts serve for missing pages
+- Phone tilt and shake need HTTPS, so test those on a deployed copy
+
 ## Credits
 
 Vite Template React is built and maintained by [Safdar Jamal](https://safdarjamal.github.io).
