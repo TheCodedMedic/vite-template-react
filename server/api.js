@@ -54,6 +54,34 @@ function normalize(t) {
   };
 }
 
+// Twitter's embed endpoint sometimes answers 403 (it blocks some servers); fall back to the fxtwitter mirror.
+async function fetchViaFx(id) {
+  const r = await fetch(`https://api.fxtwitter.com/i/status/${id}`, { headers: { 'user-agent': UA } });
+  if (r.status === 404) throw httpError(404, 'Tweet not found (deleted, private or age-restricted).');
+  if (!r.ok) throw httpError(502, `Could not load tweet (${r.status}).`);
+  const t = (await r.json()).tweet;
+  if (!t) throw httpError(404, 'Tweet not found.');
+  const media = (t.media?.all || []).map((m) => {
+    if (m.type === 'photo') return { type: 'image', url: m.url.includes('?') ? m.url : m.url + '?name=orig', preview: m.url };
+    return { type: m.type === 'gif' ? 'gif' : 'video', url: m.url, poster: m.thumbnail_url };
+  }).filter((m) => m.url);
+  return {
+    id: t.id, name: t.author.name, handle: t.author.screen_name,
+    verified: !!t.author.verification?.verified || !!t.author.verified,
+    avatar: String(t.author.avatar_url).replace('_normal', '_200x200'),
+    text: t.text || '', createdAt: t.created_at, media,
+  };
+}
+
+async function lookup(id) {
+  try {
+    return normalize(await fetchTweet(id));
+  } catch (e) {
+    if (e.status === 404) { try { return await fetchViaFx(id); } catch { throw e; } }
+    return await fetchViaFx(id); // 403 / network / parse errors
+  }
+}
+
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 
 function run(cmd, args) {
@@ -139,7 +167,7 @@ export async function handleApi(req, res, next) {
     if (url.pathname === '/api/tweet') {
       const id = parseTweetId(url.searchParams.get('url') || '');
       if (!id) throw httpError(400, 'That does not look like a Twitter/X status link.');
-      const data = normalize(await fetchTweet(id));
+      const data = await lookup(id);
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify(data));
     }
